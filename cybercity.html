@@ -288,6 +288,22 @@ function buildingsInRect(rect,pad){
   const p=pad||0;
   return buildingsNear(rect.x+rect.w/2,rect.y+rect.h/2,Math.max(rect.w,rect.h)/2+p+BGRID*0.5);
 }
+/* jury-rigged extension cables strung between neighboring rooftops across the alley —
+   the "built on its own decay" look, cheap since it's just a handful of line draws */
+const crossCables=[];
+(function riggedCables(){
+  for(const b of buildings){
+    if(rand()>0.16) continue;
+    const near=buildingsNear(b.x+b.w/2,b.y+b.h/2,150);
+    let best=null,bd=1e9;
+    for(const o of near){
+      if(o===b) continue;
+      const d=Math.hypot((b.x+b.w/2)-(o.x+o.w/2),(b.y+b.h/2)-(o.y+o.h/2));
+      if(d<bd && d>40 && d<160){bd=d; best=o;}
+    }
+    if(best) crossCables.push({x1:b.x+b.w*rand(),y1:b.y+b.h*rand(),x2:best.x+best.w*rand(),y2:best.y+best.h*rand()});
+  }
+})();
 /* shop building: closest storefront to map centre gets the 24H REPAIR sign */
 let shopB=null;
 {
@@ -378,6 +394,23 @@ function bakeChunkCanvas(cx,cy){
     if(s.x>ox+CHUNK||s.x+s.w<ox||s.y>oy+CHUNK||s.y+s.h<oy) continue;
     g.fillStyle=cr()<0.5?'rgba(255,255,255,0.03)':'rgba(0,0,0,0.15)';
     g.fillRect((s.x+cr()*s.w)|0,(s.y+cr()*s.h)|0,2,2);
+  }
+  /* asphalt decals: hairline cracks and grimy oil stains to break up the pattern */
+  for(let i=0;i<9;i++){
+    const s=streets[(cr()*streets.length)|0];
+    if(s.x>ox+CHUNK||s.x+s.w<ox||s.y>oy+CHUNK||s.y+s.h<oy) continue;
+    const dx=s.x+cr()*s.w, dy=s.y+cr()*s.h;
+    if(cr()<0.5){
+      g.strokeStyle='rgba(0,0,0,0.3)'; g.lineWidth=1; g.beginPath();
+      let px=dx,py=dy;
+      for(let k=0;k<4;k++){px+=(cr()-0.5)*14; py+=(cr()-0.5)*14; g.lineTo(px,py);}
+      g.moveTo(dx,dy); g.stroke();
+    }else{
+      const sr=6+cr()*10;
+      const rd2=g.createRadialGradient(dx,dy,0,dx,dy,sr);
+      rd2.addColorStop(0,'rgba(8,8,6,0.35)'); rd2.addColorStop(1,'rgba(0,0,0,0)');
+      g.fillStyle=rd2; g.fillRect(dx-sr,dy-sr,sr*2,sr*2);
+    }
   }
   g.strokeStyle='rgba(210,140,50,0.7)'; g.lineWidth=2; g.beginPath();
   for(const s of streets){
@@ -1394,6 +1427,8 @@ const player={x:CITY_W/2,y:WORLD_H/2,r:12,inCar:null};
 const cam={x:0,y:0};
 const lasers=[], particles=[], ebolts=[], skids=[], steams=[], pickups=[], vehList=[];
 const rain=[], shockwaves=[], muzzleFlashes=[];
+const dustMotes=[];
+for(let i=0;i<40;i++) dustMotes.push({x:0,y:0,vx:0,vy:0,phase:Math.random()*7,life:0});
 const grenades=[], footCops=[];
 const WEAPONS=[
   {name:'PISTOL', int:0.14, dmg:10, spread:0.03, pellets:1, ammoCost:1},
@@ -2268,6 +2303,17 @@ function updateAtmosphere(dt){
     s.r+=(s.max/0.4)*dt; s.life-=dt;
     if(s.life<=0) shockwaves.splice(i,1);
   }
+  /* floating dust motes, visible drifting through the amber haze of industrial zones */
+  const inIndustrial=!playerDead&&zoneAt(player.x,player.y)==='industrial';
+  for(const m of dustMotes){
+    if(m.life<=0){
+      if(!inIndustrial) continue;
+      m.x=player.x+(Math.random()-0.5)*500; m.y=player.y+(Math.random()-0.5)*350;
+      m.vx=(Math.random()-0.5)*6; m.vy=-2-Math.random()*4; m.life=8+Math.random()*8;
+      continue;
+    }
+    m.x+=m.vx*dt; m.y+=m.vy*dt; m.life-=dt;
+  }
   for(let i=muzzleFlashes.length-1;i>=0;i--){
     muzzleFlashes[i].life-=dt;
     if(muzzleFlashes[i].life<=0) muzzleFlashes.splice(i,1);
@@ -2861,6 +2907,21 @@ function drawCarSprite(o,c,isPolice){
     o.beginPath(); o.moveTo(24,-8); o.lineTo(92,-38); o.lineTo(92,38); o.lineTo(24,8); o.closePath(); o.fill();
     o.globalCompositeOperation='source-over';
     o.restore();
+    /* elongated wet-road reflection: a soft colored streak trailing on the shiny
+       asphalt behind the car's lights, stronger the faster it's moving */
+    if(settings.rain){
+      const sp=Math.min(1,Math.abs(c.speed||0)/300);
+      if(sp>0.05){
+        o.save(); o.translate(c.x,c.y); o.rotate(c.angle);
+        o.globalCompositeOperation='lighter';
+        const len=18+sp*30, dir=c.speed<0?1:-1;
+        const rg=o.createLinearGradient(0,0,dir*len,0);
+        rg.addColorStop(0,'rgba(255,240,210,'+(0.16*sp).toFixed(2)+')'); rg.addColorStop(1,'rgba(0,0,0,0)');
+        o.fillStyle=rg; o.fillRect(dir<0?-len:0,-6,len,12);
+        o.globalCompositeOperation='source-over';
+        o.restore();
+      }
+    }
   }
   o.save(); o.translate(c.x,c.y); o.rotate(c.angle);
   if(c.driven){
@@ -3303,6 +3364,14 @@ function render(){
   }
   drawProps(o,vx0,vy0,vx1,vy1);
   drawParks(o,vx0,vy0,vx1,vy1);
+  o.strokeStyle='rgba(15,16,22,0.55)'; o.lineWidth=1;
+  o.beginPath();
+  for(const cb of crossCables){
+    if(cb.x1<vx0-20&&cb.x2<vx0-20||cb.x1>vx1+20&&cb.x2>vx1+20||cb.y1<vy0-20&&cb.y2<vy0-20||cb.y1>vy1+20&&cb.y2>vy1+20) continue;
+    const mx=(cb.x1+cb.x2)/2, my=(cb.y1+cb.y2)/2+8;
+    o.moveTo(cb.x1,cb.y1); o.quadraticCurveTo(mx,my,cb.x2,cb.y2);
+  }
+  o.stroke();
   drawHazardProps(o,vx0,vy0,vx1,vy1);
   drawHazardZones(o,vx0,vy0,vx1,vy1);
   for(const gr of grenades){
@@ -3397,6 +3466,13 @@ function render(){
     o.fillStyle='rgba('+(s.col||'216,222,235')+','+s.a.toFixed(3)+')';
     o.beginPath(); o.arc(s.x,s.y,s.r,0,6.283); o.fill();
   }
+  o.globalCompositeOperation='lighter';
+  for(const m of dustMotes){
+    if(m.life<=0||m.x<vx0||m.x>vx1||m.y<vy0||m.y>vy1) continue;
+    o.fillStyle='rgba(255,205,140,'+(Math.min(1,m.life/4)*0.3).toFixed(2)+')';
+    o.fillRect(m.x,m.y+Math.sin(time*2+m.phase)*3,1.5,1.5);
+  }
+  o.globalCompositeOperation='source-over';
 
   drawTrafficLights(o,vx0,vy0,vx1,vy1);
   drawMonorail(o,vx0,vy0,vx1,vy1);
